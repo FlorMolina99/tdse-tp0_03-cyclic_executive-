@@ -1,0 +1,50 @@
+﻿Este sistema implementa un Ejecutivo Cíclico (Scheduler disparado por eventos de tiempo) sobre un microcontrolador STM32. El objetivo es ejecutar tareas periódicas cada 1 ms y medir su rendimiento.
+A continuación, se presenta el análisis del funcionamiento y el impacto del uso de LOGGER_INFO() en las métricas del sistema.
+________________
+1. Análisis de Funcionamiento de los Archivos
+app.c
+Es el núcleo del planificador (scheduler).
+* app_init(): Inicializa las estructuras de datos de las tareas (task_dta_list), resetea el contador global de ticks (g_app_tick_cnt) y llama a las funciones de inicialización de cada tarea específica.
+* app_update(): Gestiona el despacho de tareas. Si g_app_tick_cnt es mayor a 0, significa que ha ocurrido un tick de 1 ms. El scheduler entonces ejecuta secuencialmente todas las tareas de la lista, mide cuánto tiempo tarda cada una en microsegundos (usando el contador DWT) y actualiza las estadísticas de ejecución.
+* HAL_SYSTICK_Callback(): Esta función es llamada por la interrupción del sistema cada 1 ms, incrementando la variable g_app_tick_cnt.
+logger.c y logger.h
+Proporcionan una interfaz de depuración.
+* Utilizan Semihosting (si LOGGER_CONFIG_USE_SEMIHOSTING es 1), lo que permite que el microcontrolador envíe mensajes de texto directamente a la consola del IDE en la PC a través del depurador (ST-Link).
+* Inhibición de interrupciones: Las macros LOGGER_LOG y LOGGER_INFO desactivan las interrupciones (CPSID i) antes de imprimir y las reactivan después (CPSIE i) para evitar condiciones de carrera al acceder al buffer compartido.
+task_a.c / task_b.c (Equivalentes a task_test.c)
+Representan las tareas de aplicación que el scheduler debe ejecutar.
+* Task A: Simula una carga de trabajo mediante un bucle o un retardo bloqueante.
+* Task B: Realiza operaciones breves (incrementar un contador) o espera no bloqueante.
+________________
+2. Impacto de LOGGER_INFO() en las Variables de Control
+El uso de LOGGER_INFO() dentro de las tareas tiene un impacto crítico debido a la naturaleza del Semihosting, que es extremadamente lento comparado con la velocidad del procesador.
+A. g_app_tick_cnt
+* Unidad: Ticks (equivalente a milisegundos en este sistema).
+* Impacto: El Semihosting detiene la ejecución del CPU mientras transfiere datos al host. Dado que LOGGER_INFO además desactiva las interrupciones (CPSID i), si el tiempo de impresión supera 1 ms, la interrupción del SysTick se perderá o se retrasará.
+* Evolución: * En app_init(): Inicia en 0.
+   * En app_update(): Debería mantenerse cerca de 0 tras cada decremento. Sin embargo, si LOGGER_INFO se usa en exceso, esta variable empezará a acumular valores altos (ej. 2, 5, 10), indicando que el sistema no puede procesar los ticks a tiempo (latencia acumulada).
+B. g_app_runtime_us
+* Unidad: Microsegundos ($\mu s$).
+* Impacto: Esta variable suma el tiempo de ejecución (LET) de todas las tareas en un ciclo.
+* Evolución: * Si se llama a LOGGER_INFO() dentro de una tarea, el tiempo que tarda la función en imprimir se sumará directamente a esta variable.
+   * Resultado: El valor será artificialmente alto (en el orden de miles de $\mu s$), reflejando el tiempo de comunicación con la PC y no el tiempo real de cómputo de la lógica de la tarea.
+C. task_dta_list[index].WCET
+* Unidad: Microsegundos ($\mu s$).
+* Significado: Worst-Case Execution Time (Peor tiempo de ejecución registrado).
+* Evolución:
+   * En app_init(): Se inicializa en 0.
+   * En app_update(): Cada vez que una tarea termina, su tiempo actual (LET) se compara con el WCET. Si LET > WCET, el WCET se actualiza.
+   * Impacto de LOGGER: Debido a que la latencia del Semihosting es variable (depende de la longitud del mensaje y de la carga de la PC), el WCET capturará el pico de demora de la comunicación. Esto hace que la métrica de rendimiento sea poco fiable para caracterizar la tarea, ya que medirá el "tiempo de impresión" en lugar del "tiempo de ejecución de la lógica".
+Resumen de Impacto
+Variable
+	Unidad
+	Comportamiento con LOGGER_INFO()
+	g_app_tick_cnt
+	Ticks (ms)
+	Aumenta si el tiempo de impresión excede el periodo de 1 ms.
+	g_app_runtime_us
+	$\mu s$
+	Se infla significativamente, sumando la latencia del debugger.
+	WCET
+	$\mu s$
+	Registra valores máximos extremos causados por la E/S bloqueante.

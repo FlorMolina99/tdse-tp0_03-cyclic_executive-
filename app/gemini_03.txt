@@ -1,0 +1,32 @@
+﻿Los archivos adjuntos proporcionan la infraestructura base para la portabilidad del hardware y la gestión precisa del tiempo en un microcontrolador ARM Cortex-M (como el STM32). Aquí tienes el análisis detallado de cada uno:
+________________
+1. board.h (Abstracción de la Placa)
+Este archivo actúa como una Capa de Abstracción de Hardware (HAL) personalizada. Su función principal es permitir que el mismo código de aplicación funcione en diferentes placas de desarrollo sin modificar la lógica principal.
+* Portabilidad: Utiliza directivas de preprocesador (#if, #elif) para detectar qué placa se ha definido (por ejemplo, NUCLEO_F103RB o STM32F429I_DISC1).
+* Mapeo de Pines: Asigna nombres genéricos como BTN_A_PIN, LED_A_PORT, LED_A_ON a los pines reales del microcontrolador.
+* Lógica de Señales: Define si un LED se enciende con un nivel alto o bajo (SET o RESET), ya que esto depende de cómo esté cableado el circuito en cada placa específica.
+________________
+2. dwt.h (Data Watchpoint and Trace)
+Este archivo utiliza un periférico especializado de los procesadores ARM Cortex-M llamado DWT para realizar mediciones de tiempo con resolución de ciclos de reloj.
+* cycle_counter_init(): Habilita el contador de ciclos del DWT. A diferencia de los timers convencionales, este cuenta cada pulso del reloj del CPU.
+* cycle_counter_reset(): Pone el contador CYCCNT a cero. Se usa justo antes de ejecutar una función que queremos medir.
+* cycle_counter_get_time_us(): Esta es la función clave para el cálculo del WCET (Worst-Case Execution Time). Convierte los ciclos transcurridos en microsegundos usando la fórmula:
+$$\text{Tiempo } (\mu s) = \frac{\text{Ciclos}}{\text{Frecuencia del Sistema} / 1.000.000}$$
+Es una forma extremadamente precisa de saber cuánto tarda una tarea en ejecutarse sin depender de interrupciones externas.
+________________
+3. systick.c (Retardos por Software)
+A diferencia del DWT (que se usa para medir), este archivo implementa una función para generar retardos bloqueantes precisos utilizando el temporizador del sistema (SysTick).
+Funcionamiento de systick_delay_us(uint32_t delay_us):
+   1. Cálculo del Target: Calcula cuántos "ticks" de reloj representan los microsegundos solicitados (target).
+   2. Lectura Inicial: Toma el valor actual del contador SysTick (start). Cabe recordar que el SysTick en ARM cuenta hacia abajo.
+   3. Bucle de Espera: Se queda en un while(1) leyendo constantemente el registro VAL del SysTick.
+   4. Gestión del "Wrap Around" (Desbordamiento): * Si el valor actual es menor que el inicial, simplemente resta.
+   * Si el valor actual es mayor, significa que el contador llegó a cero, se recargó y volvió a empezar. El código suma el valor de carga (LOAD) para compensar este salto y calcular el tiempo transcurrido real.
+   5. Salida: El bucle se rompe cuando los ticks transcurridos alcanzan el objetivo.
+________________
+Resumen de la relación entre los archivos
+Estos tres archivos trabajan en conjunto para dar soporte al Ejecutivo Cíclico que analizamos anteriormente:
+   * board.h le dice al programa qué pines usar para los LEDs que indican el estado de las tareas.
+   * dwt.h provee la herramienta para medir el tiempo real que consume cada tarea (el cálculo de LET y WCET).
+   * systick.c permite introducir retardos controlados (como en task_a) para probar cómo reacciona el planificador ante tareas pesadas.
+¿Te gustaría que analicemos cómo se calcula el tiempo de desbordamiento en systick.c con un ejemplo numérico?

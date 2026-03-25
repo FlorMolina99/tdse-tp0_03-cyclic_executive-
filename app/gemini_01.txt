@@ -1,0 +1,40 @@
+﻿Este código fuente implementa un sistema de Ejecutivo Cíclico (Bare Metal - Event-Triggered System) sobre un microcontrolador STM32F1. Se basa en una interrupción periódica de tiempo (Tick) para ejecutar una lista de tareas de forma secuencial.
+________________
+1. Análisis de Funcionamiento por Archivo
+main.c
+Es el punto de entrada. Realiza la configuración básica del hardware (Reloj, GPIO, UART).
+* Semihosting: Si la macro LOGGER_CONFIG_USE_SEMIHOSTING está activa, llama a initialise_monitor_handles() para permitir el envío de mensajes de depuración a la consola del PC.
+* Bucle Principal: Llama a app_init() una vez y luego entra en un while(1) que ejecuta repetidamente app_update().
+stm32f1xx_it.c
+Contiene los manejadores de interrupciones. La función más relevante es SysTick_Handler, que se ejecuta cada 1 ms. Esta llama a HAL_SYSTICK_Callback, la cual incrementa el contador de tiempo del sistema.
+app.c (El núcleo del sistema)
+Gestiona el planificador (scheduler) de tareas.
+* app_init: Inicializa las tareas (task_a y task_b) y pone en cero los contadores de rendimiento.
+* app_update: Implementa el despacho de tareas. Si detecta que g_app_tick_cnt > 0, significa que ha pasado un milisegundo. Entonces ejecuta todas las tareas de la lista task_cfg_list, mide cuánto tiempo tarda cada una usando un contador de ciclos (DWT) y luego pone al procesador en modo Sleep (WFI) hasta el próximo tick para ahorrar energía.
+task_a.c y task_b.c
+Son las tareas de aplicación.
+* Task A: Representa código bloqueante. Dependiendo de la configuración, puede ser un bucle vacío o un HAL_Delay().
+* Task B: Representa código no bloqueante. Utiliza máquinas de estados o comparaciones de tiempo para ejecutarse sin detener el procesador.
+________________
+2. Evolución de Variables Clave
+A continuación se detalla cómo cambian las variables desde el inicio y durante la ejecución cíclica en app_update.
+g_app_tick_cnt (Unidad: Milisegundos / Ticks)
+Esta variable actúa como un "semáforo" de tiempo acumulado.
+1. Inicio (app_init): Se inicializa en 0.
+2. Interrupción: Cada vez que el SysTick dispara (cada 1 ms), se incrementa en 1.
+3. En app_update: El código verifica si es mayor a 0. Si lo es, lo decrementa en 1 y procede a ejecutar las tareas.
+   * Comportamiento: En un sistema estable, oscila entre 0 y 1. Si las tareas tardan más de 1 ms en total, esta variable empezará a crecer, indicando una sobrecarga del sistema.
+g_app_runtime_us (Unidad: Microsegundos $\mu s$)
+Representa el tiempo total de ejecución de todas las tareas en el ciclo actual.
+1. Inicio de app_update: Se resetea a 0 al inicio de cada iteración del while(b_time_update_required).
+2. Durante el bucle de tareas: A medida que cada tarea termina, se le suma el valor de task_dta_list[index].LET (Last Execution Time).
+3. Fin de ciclo: Contiene la suma total de los tiempos de ejecución de Task A + Task B en ese milisegundo específico.
+task_dta_list[index].WCET (Unidad: Microsegundos $\mu s$)
+Significa Worst-Case Execution Time (Tiempo de Ejecución de Peor Caso).
+1. Inicio (app_init): Se inicializa en 0.
+2. En app_update: Después de ejecutar una tarea, el sistema obtiene su tiempo actual (LET). Se realiza la siguiente comparación:if (task_dta_list[index].WCET < task_dta_list[index].LET)
+3. Evolución: Solo se actualiza si el tiempo de la ejecución actual es mayor al máximo registrado anteriormente. Con el tiempo, esta variable se estabiliza en el valor máximo que la tarea ha tardado en completarse.
+________________
+3. Relación con Semihosting
+El Semihosting es una técnica que permite al microcontrolador realizar operaciones de E/S (como printf o scanf) directamente en la consola del IDE del PC a través del cable del programador (ST-Link).
+En este código, se utiliza para la macro LOGGER_INFO. La relación es que permite ver los mensajes de "Task A is running..." en la pantalla de la computadora sin necesidad de conectar cables adicionales de UART a USB, facilitando la depuración del ejecutivo cíclico.
